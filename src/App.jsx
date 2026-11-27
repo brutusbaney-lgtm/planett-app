@@ -287,6 +287,7 @@ function HomeScreen({ player, fixtures, gameHistory, onNavigate }) {
     { id:"eval",         label:"Start Game",    sub:"Record live stats",    color:C.green  },
     { id:"buildFixture", label:"Build Fixture", sub:"Create a new game",    color:C.orange },
     { id:"stats",        label:"Statistics",    sub:"AFL fantasy scoring",  color:C.accent },
+    { id:"profile",      label:"Player",        sub:"View player profile",  color:C.purple },
   ];
 
   return (
