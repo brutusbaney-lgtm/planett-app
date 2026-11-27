@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef } from "react";
 import { initializeApp } from "firebase/app";
-import { getAuth, createUserWithEmailAndPassword, signInWithEmailAndPassword, onAuthStateChanged } from "firebase/auth";
-import { getFirestore, doc, setDoc, getDoc, collection, getDocs, addDoc, updateDoc, deleteDoc } from "firebase/firestore";
+import { getAuth, createUserWithEmailAndPassword, signInWithEmailAndPassword, onAuthStateChanged, browserLocalPersistence, setPersistence } from "firebase/auth";
+import { getFirestore, doc, setDoc, getDoc, collection, getDocs, addDoc, updateDoc, deleteDoc, writeBatch } from "firebase/firestore";
 
 const firebaseConfig = {
   apiKey: "AIzaSyCs0JraHpPTqlQiUYC0PGwrPdkcCBvasmU",
@@ -50,7 +50,22 @@ const GENDERS    = ["Male","Female","Non-binary","Prefer not to say"];
 const AGE_GROUPS = ["Under 8s","Under 9s","Under 10s","Under 11s","Under 12s","Under 13s","Under 14s","Under 15s","Under 16s","Under 17s","Under 18s","Under 19s","Senior","Masters","Open Age"];
 const DIVISIONS  = ["Division 1","Division 2","Division 3","Division 4","Premier Division","State League"];
 
-const DEFAULT_PLAYER = { name:"", number:"", position:"", dob:"", age:"", gender:"", club:"", league:"", ageGroup:"", division:"" };
+const newLocalId = () => window.crypto?.randomUUID?.() || (Date.now().toString(36)+Math.random().toString(36).slice(2));
+const DEFAULT_TEAM = { id:"", club:"", league:"", ageGroup:"", division:"", number:"", position:"" };
+const DEFAULT_PLAYER = { id:"", name:"", dob:"", age:"", gender:"", teams:[], activeTeamId:"", number:"", position:"", club:"", league:"", ageGroup:"", division:"" };
+
+function makeTeam(values={}) {
+  return { ...DEFAULT_TEAM, ...values, id:values.id || newLocalId() };
+}
+
+function normalizePlayer(raw={}) {
+  const storedTeams = Array.isArray(raw.teams) ? raw.teams.filter(Boolean).map(makeTeam) : [];
+  const hasLegacyTeam = !!(raw.club || raw.league || raw.ageGroup || raw.division || raw.number || raw.position);
+  const teams = storedTeams.length ? storedTeams : hasLegacyTeam ? [makeTeam({ club:raw.club||"", league:raw.league||"", ageGroup:raw.ageGroup||"", division:raw.division||"", number:raw.number||"", position:raw.position||"" })] : [makeTeam()];
+  const activeTeamId = teams.some(t => t.id === raw.activeTeamId) ? raw.activeTeamId : teams[0].id;
+  const activeTeam = teams.find(t => t.id === activeTeamId) || teams[0];
+  return { ...DEFAULT_PLAYER, ...raw, teams, activeTeamId, club:activeTeam.club, league:activeTeam.league, ageGroup:activeTeam.ageGroup, division:activeTeam.division, number:activeTeam.number, position:activeTeam.position };
+}
 
 function calcFP(stats) {
   return SCORING_MAP.reduce((sum, s) => sum + (stats[s.key] ?? 0) * s.pts, 0);
@@ -367,12 +382,20 @@ function HomeScreen({ player, fixtures, gameHistory, onNavigate }) {
 // EDIT / CREATE PLAYER
 // ══════════════════════════════════════════════════════════════════════════════
 function EditPlayerScreen({ player, onSave, onBack }) {
-  const [form, setForm] = useState({ ...DEFAULT_PLAYER, ...player });
+  const [form, setForm] = useState(normalizePlayer(player));
   const [openDrop, setOpenDrop] = useState(null);
   const set = (key, val) => setForm(f => ({ ...f, [key]: val }));
-  const posColor = AFL_POS_COLOR[form.position] || C.muted;
-  const isNew = !player.name;
-  const canSave = !!(form.name && form.number && form.position && form.club);
+  const setTeam = (index, key, val) => setForm(f => ({ ...f, teams:f.teams.map((team,i) => i===index ? { ...team, [key]:val } : team) }));
+  const addTeam = () => setForm(f => ({ ...f, teams:[...f.teams, makeTeam()] }));
+  const removeTeam = index => setForm(f => ({ ...f, teams:f.teams.filter((_,i) => i!==index) }));
+  const previewTeam = form.teams.find(t => t.id === form.activeTeamId) || form.teams[0] || DEFAULT_TEAM;
+  const posColor = AFL_POS_COLOR[previewTeam.position] || C.muted;
+  const isNew = !player.id;
+  const canSave = !!(form.name && form.teams.some(t => t.club && t.number && t.position));
+  const save = () => {
+    const activeTeamId = form.teams.some(t => t.id === form.activeTeamId) ? form.activeTeamId : form.teams[0].id;
+    onSave(normalizePlayer({ ...form, activeTeamId }));
+  };
 
   return (
     <div style={{ flex:1, display:"flex", flexDirection:"column", overflow:"hidden" }}>
@@ -387,10 +410,10 @@ function EditPlayerScreen({ player, onSave, onBack }) {
       <div style={{ flex:1, overflowY:"auto", padding:"18px 22px 120px", display:"flex", flexDirection:"column", gap:14 }}>
         {/* Jersey preview */}
         <div style={{ display:"flex", justifyContent:"center", marginBottom:4 }}>
-          <div style={{ width:80, height:80, borderRadius:22, background:form.position ? posColor+"22" : C.card, border:"2px solid "+(form.position ? posColor+"55" : C.border), display:"flex", flexDirection:"column", alignItems:"center", justifyContent:"center" }}>
-            {form.number && <span style={{ fontSize:9, fontWeight:700, color:posColor||C.muted }}>NO.</span>}
-            <span style={{ fontSize:form.number?28:18, fontWeight:900, color:posColor||C.muted, lineHeight:1 }}>{form.number||"?"}</span>
-            {form.position && <span style={{ fontSize:9, fontWeight:700, color:posColor, marginTop:2 }}>{form.position}</span>}
+          <div style={{ width:80, height:80, borderRadius:22, background:previewTeam.position ? posColor+"22" : C.card, border:"2px solid "+(previewTeam.position ? posColor+"55" : C.border), display:"flex", flexDirection:"column", alignItems:"center", justifyContent:"center" }}>
+            {previewTeam.number && <span style={{ fontSize:9, fontWeight:700, color:posColor||C.muted }}>NO.</span>}
+            <span style={{ fontSize:previewTeam.number?28:18, fontWeight:900, color:posColor||C.muted, lineHeight:1 }}>{previewTeam.number||"?"}</span>
+            {previewTeam.position && <span style={{ fontSize:9, fontWeight:700, color:posColor, marginTop:2 }}>{previewTeam.position}</span>}
           </div>
         </div>
 
@@ -398,31 +421,44 @@ function EditPlayerScreen({ player, onSave, onBack }) {
         <div style={{ background:C.card, border:"1.5px solid "+C.border, borderRadius:18, padding:18 }}>
           <div style={{ fontSize:11, fontWeight:700, color:C.muted, letterSpacing:2, textTransform:"uppercase", marginBottom:14 }}>Identity</div>
           <div style={{ display:"flex", flexDirection:"column", gap:12 }}>
-            {[["Full Name","name","e.g. Bailey Turner"],["Jersey Number","number","e.g. 9"]].map(([lbl,key,ph]) => (
+            {[["Full Name","name","e.g. Bailey Turner"]].map(([lbl,key,ph]) => (
               <div key={key} style={{ display:"flex", flexDirection:"column", gap:6 }}>
                 <label style={{ fontSize:12, fontWeight:700, color:C.muted }}>{lbl}</label>
                 <FocusInput value={form[key]} onChange={e => set(key, e.target.value)} placeholder={ph}/>
               </div>
             ))}
-            <DropdownField label="Position" field="position" value={form.position} options={POSITIONS} openDrop={openDrop} setOpenDrop={setOpenDrop} onChange={v => set("position", v)}/>
             <DropdownField label="Gender"   field="gender"   value={form.gender}   options={GENDERS}   openDrop={openDrop} setOpenDrop={setOpenDrop} onChange={v => set("gender",   v)}/>
           </div>
         </div>
 
-        {/* Club */}
-        <div style={{ background:C.card, border:"1.5px solid "+C.border, borderRadius:18, padding:18 }}>
-          <div style={{ fontSize:11, fontWeight:700, color:C.muted, letterSpacing:2, textTransform:"uppercase", marginBottom:14 }}>Club & League</div>
-          <div style={{ display:"flex", flexDirection:"column", gap:12 }}>
-            {[["Club Name","club","e.g. Lions FC"],["League","league","e.g. NFNL"]].map(([lbl,key,ph]) => (
-              <div key={key} style={{ display:"flex", flexDirection:"column", gap:6 }}>
-                <label style={{ fontSize:12, fontWeight:700, color:C.muted }}>{lbl}</label>
-                <FocusInput value={form[key]} onChange={e => set(key, e.target.value)} placeholder={ph}/>
+        {/* Teams */}
+        {form.teams.map((team,index) => (
+          <div key={team.id} style={{ background:C.card, border:"1.5px solid "+(team.id===form.activeTeamId?C.accent:C.border), borderRadius:18, padding:18 }}>
+            <div style={{ display:"flex", alignItems:"center", justifyContent:"space-between", marginBottom:14 }}>
+              <div>
+                <div style={{ fontSize:11, fontWeight:700, color:C.muted, letterSpacing:2, textTransform:"uppercase" }}>Team {index+1}</div>
+                {team.id===form.activeTeamId && <div style={{ fontSize:10, color:C.accent, fontWeight:700, marginTop:3 }}>ACTIVE TEAM</div>}
               </div>
-            ))}
-            <DropdownField label="Age Group" field="ageGroup" value={form.ageGroup} options={AGE_GROUPS} openDrop={openDrop} setOpenDrop={setOpenDrop} onChange={v => set("ageGroup", v)}/>
-            <DropdownField label="Division"  field="division"  value={form.division}  options={DIVISIONS}  openDrop={openDrop} setOpenDrop={setOpenDrop} onChange={v => set("division",  v)}/>
+              <div style={{ display:"flex", gap:8 }}>
+                {team.id!==form.activeTeamId && <button onClick={() => set("activeTeamId",team.id)} style={{ padding:"7px 10px", borderRadius:9, background:C.accent+"18", border:"1px solid "+C.accent+"44", color:C.accent, fontSize:11, fontWeight:800, cursor:"pointer" }}>Set Active</button>}
+                {form.teams.length>1 && <button onClick={() => removeTeam(index)} style={{ width:30, height:30, borderRadius:9, background:C.red+"18", border:"1px solid "+C.red+"44", color:C.red, fontSize:16, fontWeight:800, cursor:"pointer" }}>×</button>}
+              </div>
+            </div>
+            <div style={{ display:"flex", flexDirection:"column", gap:12 }}>
+              {[["Club Name","club","e.g. Lions FC"],["League","league","e.g. NFNL"],["Jersey Number","number","e.g. 9"]].map(([lbl,key,ph]) => (
+                <div key={key} style={{ display:"flex", flexDirection:"column", gap:6 }}>
+                  <label style={{ fontSize:12, fontWeight:700, color:C.muted }}>{lbl}</label>
+                  <FocusInput value={team[key]} onChange={e => setTeam(index,key,e.target.value)} placeholder={ph}/>
+                </div>
+              ))}
+              <DropdownField label="Position" field={"team-"+team.id+"-position"} value={team.position} options={POSITIONS} openDrop={openDrop} setOpenDrop={setOpenDrop} onChange={v => setTeam(index,"position",v)}/>
+              <DropdownField label="Age Group" field={"team-"+team.id+"-ageGroup"} value={team.ageGroup} options={AGE_GROUPS} openDrop={openDrop} setOpenDrop={setOpenDrop} onChange={v => setTeam(index,"ageGroup",v)}/>
+              <DropdownField label="Division" field={"team-"+team.id+"-division"} value={team.division} options={DIVISIONS} openDrop={openDrop} setOpenDrop={setOpenDrop} onChange={v => setTeam(index,"division",v)}/>
+            </div>
           </div>
-        </div>
+        ))}
+
+        <button onClick={addTeam} style={{ width:"100%", padding:"14px", borderRadius:14, background:C.blue+"12", border:"1.5px dashed "+C.blue+"66", color:C.blue, fontSize:14, fontWeight:800, cursor:"pointer" }}>+ Add Another Team</button>
 
         {/* Personal */}
         <div style={{ background:C.card, border:"1.5px solid "+C.border, borderRadius:18, padding:18 }}>
@@ -439,13 +475,13 @@ function EditPlayerScreen({ player, onSave, onBack }) {
 
         {!canSave && (
           <div style={{ background:C.orange+"14", border:"1.5px solid "+C.orange+"44", borderRadius:14, padding:"12px 16px", fontSize:12, color:C.orange, fontWeight:600 }}>
-            Name, jersey number, position and club are required to save.
+            Player name and at least one team with club, jersey number and position are required.
           </div>
         )}
       </div>
 
       <div style={{ position:"sticky", bottom:0, padding:"14px 22px 12px", background:"linear-gradient(to top, "+C.bg+" 70%, transparent)", flexShrink:0 }}>
-        <button disabled={!canSave} onClick={() => onSave(form)} style={{ width:"100%", padding:"16px", borderRadius:14, background:canSave?C.accent:C.card, border:"1.5px solid "+(canSave?C.accent:C.border), color:canSave?C.bg:C.muted, fontSize:16, fontWeight:800, cursor:canSave?"pointer":"default", boxShadow:canSave?"0 4px 20px "+C.accentGlow:"none", transition:"all 0.2s" }}>
+        <button disabled={!canSave} onClick={save} style={{ width:"100%", padding:"16px", borderRadius:14, background:canSave?C.accent:C.card, border:"1.5px solid "+(canSave?C.accent:C.border), color:canSave?C.bg:C.muted, fontSize:16, fontWeight:800, cursor:canSave?"pointer":"default", boxShadow:canSave?"0 4px 20px "+C.accentGlow:"none", transition:"all 0.2s" }}>
           {isNew ? "Create Player" : "Save Changes"}
         </button>
       </div>
@@ -501,7 +537,19 @@ function ScoreRing({ value, max, size=72, label, color=C.accent }) {
   );
 }
 
-function ProfileScreen({ player, gameHistory, onEdit }) {
+function PlayerPicker({ players, activePlayerId, onSelectPlayer, onAddPlayer }) {
+  return (
+    <div style={{ display:"flex", gap:8, padding:"10px 22px", background:C.surface, borderBottom:"1px solid "+C.border, overflowX:"auto", flexShrink:0 }}>
+      {players.map(p => {
+        const active = p.id === activePlayerId;
+        return <button key={p.id} onClick={() => onSelectPlayer(p.id)} style={{ padding:"9px 13px", borderRadius:11, whiteSpace:"nowrap", background:active?C.accent:C.card, border:"1px solid "+(active?C.accent:C.border), color:active?C.bg:C.textSoft, fontSize:12, fontWeight:800, cursor:"pointer" }}>{p.name}</button>;
+      })}
+      <button onClick={onAddPlayer} style={{ padding:"9px 13px", borderRadius:11, whiteSpace:"nowrap", background:C.green+"18", border:"1px solid "+C.green+"55", color:C.green, fontSize:12, fontWeight:800, cursor:"pointer" }}>+ Player</button>
+    </div>
+  );
+}
+
+function ProfileScreen({ player, players, activePlayerId, gameHistory, onEdit, onAddPlayer, onSelectPlayer, onSelectTeam }) {
   const [tab, setTab] = useState("overview");
   const posColor = AFL_POS_COLOR[player.position] || C.muted;
   const hasGames = gameHistory.length > 0;
@@ -518,18 +566,22 @@ function ProfileScreen({ player, gameHistory, onEdit }) {
 
   if (!player.name) {
     return (
-      <EmptyState
-        icon={<svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke={C.muted} strokeWidth="1.5" strokeLinecap="round"><circle cx="12" cy="8" r="4"/><path d="M4 20c0-4 3.6-7 8-7s8 3 8 7"/></svg>}
-        title="No Player Created"
-        sub="Set up your player profile to start tracking stats and performance."
-        action="Create Player"
-        onAction={onEdit}
-      />
+      <div style={{ flex:1, display:"flex", flexDirection:"column" }}>
+        <PlayerPicker players={players} activePlayerId={activePlayerId} onSelectPlayer={onSelectPlayer} onAddPlayer={onAddPlayer}/>
+        <EmptyState
+          icon={<svg width="32" height="32" viewBox="0 0 24 24" fill="none" stroke={C.muted} strokeWidth="1.5" strokeLinecap="round"><circle cx="12" cy="8" r="4"/><path d="M4 20c0-4 3.6-7 8-7s8 3 8 7"/></svg>}
+          title="No Player Created"
+          sub="Set up a player profile to start tracking stats and performance."
+          action="Create Player"
+          onAction={onAddPlayer}
+        />
+      </div>
     );
   }
 
   return (
     <div style={{ flex:1, display:"flex", flexDirection:"column", overflow:"hidden" }}>
+      <PlayerPicker players={players} activePlayerId={activePlayerId} onSelectPlayer={onSelectPlayer} onAddPlayer={onAddPlayer}/>
       {/* Hero */}
       <div style={{ background:"linear-gradient(170deg, "+posColor+"22 0%, transparent 60%), "+C.surface, padding:"22px 22px 18px", borderBottom:"1px solid "+C.border, flexShrink:0 }}>
         <div style={{ display:"flex", alignItems:"flex-start", gap:18, marginBottom:16 }}>
@@ -552,6 +604,14 @@ function ProfileScreen({ player, gameHistory, onEdit }) {
             <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
           </button>
         </div>
+        {player.teams.length > 1 && (
+          <div style={{ display:"flex", gap:7, overflowX:"auto", marginBottom:14 }}>
+            {player.teams.map(team => {
+              const active = team.id === player.activeTeamId;
+              return <button key={team.id} onClick={() => onSelectTeam(team.id)} style={{ padding:"8px 11px", borderRadius:10, whiteSpace:"nowrap", background:active?C.blue:C.card, border:"1px solid "+(active?C.blue:C.border), color:active?C.text:C.textSoft, fontSize:11, fontWeight:800, cursor:"pointer" }}>{team.club || "Unnamed team"}</button>;
+            })}
+          </div>
+        )}
         <div style={{ display:"flex", background:C.card, borderRadius:14, border:"1.5px solid "+C.border, overflow:"hidden" }}>
           {[{val:lastFP,lbl:"Last",color:C.orange},{val:avgFP,lbl:"Avg",color:C.accent},{val:bestFP,lbl:"Best",color:C.green},{val:totalFP,lbl:"Season",color:C.blue}].map((s,i) => (
             <div key={i} style={{ flex:1, padding:"11px 4px", textAlign:"center", borderRight:i<3?"1px solid "+C.border:"none" }}>
@@ -604,6 +664,19 @@ function ProfileScreen({ player, gameHistory, onEdit }) {
                 })}
               </div>
             )}
+
+            <div style={{ background:C.card, border:"1.5px solid "+C.border, borderRadius:20, overflow:"hidden" }}>
+              <div style={{ padding:"14px 18px", borderBottom:"1px solid "+C.border, fontSize:11, fontWeight:700, color:C.muted, letterSpacing:2, textTransform:"uppercase" }}>Teams</div>
+              {player.teams.map((team,i) => (
+                <button key={team.id} onClick={() => onSelectTeam(team.id)} style={{ width:"100%", display:"flex", justifyContent:"space-between", alignItems:"center", padding:"13px 18px", border:"none", borderTop:i>0?"1px solid "+C.border:"none", background:team.id===player.activeTeamId?C.blue+"12":"transparent", color:C.text, cursor:"pointer", textAlign:"left" }}>
+                  <div>
+                    <div style={{ fontSize:13, fontWeight:800 }}>{team.club || "Unnamed team"}</div>
+                    <div style={{ fontSize:11, color:C.muted, marginTop:3 }}>{[team.league,team.ageGroup,team.division].filter(Boolean).join(" · ")}</div>
+                  </div>
+                  <div style={{ fontSize:12, fontWeight:900, color:team.id===player.activeTeamId?C.blue:C.muted }}>#{team.number || "–"}</div>
+                </button>
+              ))}
+            </div>
 
             <div style={{ background:C.card, border:"1.5px solid "+C.border, borderRadius:20, overflow:"hidden" }}>
               <div style={{ padding:"14px 18px", borderBottom:"1px solid "+C.border, fontSize:11, fontWeight:700, color:C.muted, letterSpacing:2, textTransform:"uppercase" }}>Player Details</div>
@@ -1469,50 +1542,190 @@ function StatisticsScreen({ player, gameHistory }) {
 export default function App() {
   const [phase, setPhase]       = useState("splash");
   const [screen, setScreen]     = useState("home");
-  const [player, setPlayerState]     = useState({});
+  const [players, setPlayers] = useState([]);
+  const [activePlayerId, setActivePlayerId] = useState("");
   const [editingPlayer, setEditingPlayer] = useState(false);
   const [fixtures, setFixturesState] = useState([]);
   const [gameHistory, setGameHistoryState] = useState([]);
   const [user, setUser] = useState(null);
   const [authReady, setAuthReady] = useState(false);
+  const [dataReady, setDataReady] = useState(false);
+
+  const selectedPlayerRaw = players.find(p => p.id === activePlayerId) || players[0] || {};
+  const player = normalizePlayer(selectedPlayerRaw);
+  const playerFixtures = fixtures.filter(f => (f.playerId === player.id || (!f.playerId && players.length === 1)) && (!f.teamId || f.teamId === player.activeTeamId));
+  const playerHistory = gameHistory.filter(g => (g.playerId === player.id || (!g.playerId && players.length === 1)) && (!g.teamId || g.teamId === player.activeTeamId));
 
   // ── Firebase Auth listener ────────────────────────────────────────────────
   useEffect(() => {
-    const unsub = onAuthStateChanged(auth, (u) => {
-      setUser(u);
-      setAuthReady(true);
-    });
-    return unsub;
+    let unsub = () => {};
+    setPersistence(auth, browserLocalPersistence)
+      .catch(() => {})
+      .finally(() => {
+        unsub = onAuthStateChanged(auth, (u) => {
+          setUser(u);
+          setAuthReady(true);
+          if (!u) setDataReady(false);
+        });
+      });
+    return () => unsub();
   }, []);
 
   // ── Load data from Firestore when user logs in ────────────────────────────
   useEffect(() => {
     if (!user) return;
+    let cancelled = false;
     const load = async () => {
+      const cacheKey = "planett-footy-data-"+user.uid;
+      let cached = {};
       try {
-        const pd = await getDoc(doc(db, "users", user.uid, "data", "player"));
-        if (pd.exists()) setPlayerState(pd.data());
+        cached = JSON.parse(localStorage.getItem(cacheKey) || "{}");
+        if (cached.players?.length) setPlayers(cached.players.map(normalizePlayer));
+        if (cached.activePlayerId) setActivePlayerId(cached.activePlayerId);
+        if (cached.fixtures) setFixturesState(cached.fixtures);
+        if (cached.gameHistory) setGameHistoryState(cached.gameHistory);
       } catch(e){}
+
       try {
-        const fd = await getDocs(collection(db, "users", user.uid, "fixtures"));
-        setFixturesState(fd.docs.map(d => ({ id: d.id, ...d.data() })));
-      } catch(e){}
-      try {
-        const hd = await getDocs(collection(db, "users", user.uid, "gameHistory"));
-        const sorted = hd.docs.map(d => ({ id: d.id, ...d.data() })).sort((a,b) => (b.date||"").localeCompare(a.date||""));
-        setGameHistoryState(sorted);
-      } catch(e){}
+        const [playersSnapshot, preferencesDoc, fixturesSnapshot, historySnapshot] = await Promise.all([
+          getDocs(collection(db, "users", user.uid, "players")),
+          getDoc(doc(db, "users", user.uid, "data", "preferences")),
+          getDocs(collection(db, "users", user.uid, "fixtures")),
+          getDocs(collection(db, "users", user.uid, "gameHistory")),
+        ]);
+
+        let loadedPlayers = playersSnapshot.docs.map(d => normalizePlayer({ id:d.id, ...d.data() }));
+        if (!loadedPlayers.length) {
+          const legacyDoc = await getDoc(doc(db, "users", user.uid, "data", "player"));
+          if (legacyDoc.exists() && legacyDoc.data().name) {
+            const ref = doc(collection(db, "users", user.uid, "players"));
+            const migrated = normalizePlayer({ id:ref.id, ...legacyDoc.data() });
+            const { id, ...payload } = migrated;
+            await setDoc(ref, payload);
+            loadedPlayers = [migrated];
+          }
+        }
+        if (!loadedPlayers.length && cached.players?.length) {
+          loadedPlayers = cached.players.map(normalizePlayer);
+          await Promise.all(loadedPlayers.map(async cachedPlayer => {
+            const { id, ...payload } = cachedPlayer;
+            if (id) await setDoc(doc(db,"users",user.uid,"players",id), payload, { merge:true });
+          }));
+        }
+
+        const preferredId = preferencesDoc.exists() ? preferencesDoc.data().activePlayerId : "";
+        const cachedId = cached.activePlayerId || "";
+        const activeId = loadedPlayers.some(p => p.id === preferredId) ? preferredId : loadedPlayers.some(p => p.id === cachedId) ? cachedId : loadedPlayers[0]?.id || "";
+        const activePlayer = loadedPlayers.find(p => p.id === activeId);
+
+        const batch = writeBatch(db);
+        let hasMigrationWrites = false;
+        const loadedFixtures = fixturesSnapshot.docs.map(d => {
+          const data = { id:d.id, ...d.data() };
+          if (!data.playerId && activePlayer) {
+            data.playerId = activePlayer.id;
+            data.teamId = data.teamId || activePlayer.activeTeamId;
+            batch.update(d.ref, { playerId:data.playerId, teamId:data.teamId });
+            hasMigrationWrites = true;
+          }
+          return data;
+        });
+        const loadedHistory = historySnapshot.docs.map(d => {
+          const data = { id:d.id, ...d.data() };
+          if (!data.playerId && activePlayer) {
+            data.playerId = activePlayer.id;
+            data.teamId = data.teamId || activePlayer.activeTeamId;
+            batch.update(d.ref, { playerId:data.playerId, teamId:data.teamId });
+            hasMigrationWrites = true;
+          }
+          return data;
+        });
+
+        for (const pending of (cached.fixtures || []).filter(f => String(f.id||"").startsWith("local-"))) {
+          if (loadedFixtures.some(f => f.clientId && f.clientId === pending.clientId)) continue;
+          try {
+            const { id, pendingSync, ...payload } = pending; // eslint-disable-line no-unused-vars
+            const ref = await addDoc(collection(db,"users",user.uid,"fixtures"), payload);
+            loadedFixtures.push({ ...payload, id:ref.id });
+          } catch(e){ loadedFixtures.push(pending); }
+        }
+        for (const pending of (cached.gameHistory || []).filter(g => String(g.id||"").startsWith("local-"))) {
+          if (loadedHistory.some(g => g.clientId && g.clientId === pending.clientId)) continue;
+          try {
+            const { id, pendingSync, ...payload } = pending; // eslint-disable-line no-unused-vars
+            const ref = await addDoc(collection(db,"users",user.uid,"gameHistory"), payload);
+            loadedHistory.push({ ...payload, id:ref.id });
+          } catch(e){ loadedHistory.push(pending); }
+        }
+        loadedHistory.sort((a,b) => new Date(b.createdAt||b.date||0).getTime() - new Date(a.createdAt||a.date||0).getTime());
+        if (hasMigrationWrites) await batch.commit();
+
+        if (!cancelled) {
+          setPlayers(loadedPlayers);
+          setActivePlayerId(activeId);
+          setFixturesState(loadedFixtures.length ? loadedFixtures : cached.fixtures || []);
+          setGameHistoryState(loadedHistory.length ? loadedHistory : cached.gameHistory || []);
+          setDataReady(true);
+        }
+      } catch(e){
+        if (!cancelled) setDataReady(true);
+      }
     };
     load();
+    return () => { cancelled = true; };
   }, [user]);
 
+  useEffect(() => {
+    if (!user || !dataReady) return;
+    try {
+      localStorage.setItem("planett-footy-data-"+user.uid, JSON.stringify({ players, activePlayerId, fixtures, gameHistory }));
+    } catch(e){}
+  }, [user, dataReady, players, activePlayerId, fixtures, gameHistory]);
+
   // ── Persist helpers ───────────────────────────────────────────────────────
-  const savePlayer = async (p) => {
-    if (!user) return;
-    try { await setDoc(doc(db, "users", user.uid, "data", "player"), p); } catch(e){}
+  const selectPlayer = async (playerId) => {
+    setActivePlayerId(playerId);
+    if (user) {
+      try { await setDoc(doc(db, "users", user.uid, "data", "preferences"), { activePlayerId:playerId }, { merge:true }); } catch(e){}
+    }
   };
 
-  const setPlayer = (p) => { setPlayerState(p); savePlayer(p); };
+  const savePlayer = async (input) => {
+    if (!user) return;
+    const normalized = normalizePlayer(input);
+    let saved = normalized;
+    if (!normalized.id || !players.some(p => p.id === normalized.id)) {
+      const ref = doc(collection(db, "users", user.uid, "players"));
+      saved = normalizePlayer({ ...normalized, id:ref.id });
+      const { id, ...payload } = saved;
+      await setDoc(ref, payload);
+      setPlayers(prev => [...prev, saved]);
+
+      if (players.length === 0) {
+        const batch = writeBatch(db);
+        const unassignedFixtures = fixtures.filter(f => !f.playerId);
+        const unassignedHistory = gameHistory.filter(g => !g.playerId);
+        unassignedFixtures.forEach(f => { if (f.id) batch.update(doc(db,"users",user.uid,"fixtures",f.id), { playerId:saved.id, teamId:saved.activeTeamId }); });
+        unassignedHistory.forEach(g => { if (g.id) batch.update(doc(db,"users",user.uid,"gameHistory",g.id), { playerId:saved.id, teamId:saved.activeTeamId }); });
+        setFixturesState(prev => prev.map(f => f.playerId ? f : { ...f, playerId:saved.id, teamId:saved.activeTeamId }));
+        setGameHistoryState(prev => prev.map(g => g.playerId ? g : { ...g, playerId:saved.id, teamId:saved.activeTeamId }));
+        if (unassignedFixtures.some(f => f.id) || unassignedHistory.some(g => g.id)) await batch.commit();
+      }
+    } else {
+      const { id, ...payload } = saved;
+      await setDoc(doc(db, "users", user.uid, "players", id), payload, { merge:true });
+      setPlayers(prev => prev.map(p => p.id === id ? saved : p));
+    }
+    await selectPlayer(saved.id);
+  };
+
+  const selectTeam = async (teamId) => {
+    if (!player.id) return;
+    const updated = normalizePlayer({ ...player, activeTeamId:teamId });
+    const { id, ...payload } = updated;
+    setPlayers(prev => prev.map(p => p.id === id ? updated : p));
+    try { await setDoc(doc(db, "users", user.uid, "players", id), payload, { merge:true }); } catch(e){}
+  };
 
   const setFixtures = (fn) => { // eslint-disable-line no-unused-vars
     setFixturesState(prev => {
@@ -1529,7 +1742,7 @@ export default function App() {
   };
 
   const squadPlayers = player.name
-    ? [{ id:"main", name:player.name, number:player.number, position:player.position }]
+    ? [{ id:player.id, name:player.name, number:player.number, position:player.position }]
     : [];
 
   useEffect(() => {
@@ -1550,27 +1763,34 @@ export default function App() {
   };
 
   const handleGameSaved = async (gameRecord, fixtureId) => {
-    const newGame = { ...gameRecord, fixtureId };
-    setGameHistoryState(prev => [newGame, ...prev]);
+    const clientId = newLocalId();
+    const newGame = { ...gameRecord, fixtureId, playerId:player.id, teamId:player.activeTeamId, teamName:player.club, clientId, createdAt:new Date().toISOString() };
+    const localGame = { ...newGame, id:"local-"+clientId, pendingSync:true };
+    setGameHistoryState(prev => [localGame, ...prev]);
     if (user) {
-      try { await addDoc(collection(db, "users", user.uid, "gameHistory"), newGame); } catch(e){}
+      try {
+        const ref = await addDoc(collection(db, "users", user.uid, "gameHistory"), newGame);
+        setGameHistoryState(prev => prev.map(g => g.id === localGame.id ? { ...newGame, id:ref.id } : g));
+      } catch(e){}
     }
     if (fixtureId) {
       setFixturesState(prev => prev.map(f => f.id === fixtureId ? { ...f, status:"completed" } : f));
-      if (user) {
+      if (user && !String(fixtureId).startsWith("local-")) {
         try { await updateDoc(doc(db, "users", user.uid, "fixtures", fixtureId), { status:"completed" }); } catch(e){}
       }
     }
   };
 
   const handleFixtureSaved = async (fixture) => {
+    const clientId = newLocalId();
+    const taggedFixture = { ...fixture, playerId:player.id, teamId:player.activeTeamId, teamName:player.club, clientId, createdAt:new Date().toISOString() };
+    const localFixture = { ...taggedFixture, id:"local-"+clientId, pendingSync:true };
+    setFixturesState(prev => [...prev, localFixture]);
     if (user) {
       try {
-        const ref = await addDoc(collection(db, "users", user.uid, "fixtures"), fixture);
-        setFixturesState(prev => [...prev, { ...fixture, id: ref.id }]);
-      } catch(e){ setFixturesState(prev => [...prev, fixture]); }
-    } else {
-      setFixturesState(prev => [...prev, fixture]);
+        const ref = await addDoc(collection(db, "users", user.uid, "fixtures"), taggedFixture);
+        setFixturesState(prev => prev.map(f => f.id === localFixture.id ? { ...taggedFixture, id:ref.id } : f));
+      } catch(e){}
     }
   };
 
@@ -1580,10 +1800,10 @@ export default function App() {
     // Reset fixture to upcoming
     setFixturesState(prev => prev.map(f => f.id === fixture.id ? { ...f, status:"upcoming" } : f));
     // Delete from Firestore
-    if (user && game.id) {
+    if (user && game.id && !String(game.id).startsWith("local-")) {
       try { await deleteDoc(doc(db, "users", user.uid, "gameHistory", game.id)); } catch(e){}
     }
-    if (user && fixture.id) {
+    if (user && fixture.id && !String(fixture.id).startsWith("local-")) {
       try { await updateDoc(doc(db, "users", user.uid, "fixtures", fixture.id), { status:"upcoming" }); } catch(e){}
     }
   };
@@ -1603,11 +1823,17 @@ export default function App() {
 
   if (phase==="splash") return shell(<SplashScreen onDone={() => { if (user) setPhase("app"); else setPhase("login"); }}/>, false);
   if (phase==="login" || !user)  return shell(<LoginScreen onLogin={() => { setPhase("app"); }}/>, false);
+  if (!dataReady) return shell(
+    <div style={{ flex:1, display:"flex", alignItems:"center", justifyContent:"center", flexDirection:"column", gap:14 }}>
+      <AFLBall size={42} color={C.accent}/>
+      <div style={{ color:C.muted, fontSize:13, fontWeight:700 }}>Loading saved players and history…</div>
+    </div>, false
+  );
 
   if (editingPlayer) return shell(
     <EditPlayerScreen
       player={screen === "addPlayer" ? {} : player}
-      onSave={p => { setPlayer(p); setEditingPlayer(false); setScreen("profile"); }}
+      onSave={async p => { await savePlayer(p); setEditingPlayer(false); setScreen("profile"); }}
       onBack={() => { setEditingPlayer(false); setScreen(screen === "addPlayer" ? "home" : "profile"); }}
     />, true
   );
@@ -1619,12 +1845,12 @@ export default function App() {
 
   const renderScreen = () => {
     switch(screen) {
-      case "home":     return <HomeScreen player={player} fixtures={fixtures} gameHistory={gameHistory} onNavigate={navigate}/>;
-      case "profile":  return <ProfileScreen player={player} gameHistory={gameHistory} onEdit={() => setEditingPlayer(true)}/>;
-      case "eval":     return <EvalScreen player={player} fixtures={fixtures} onGameSaved={handleGameSaved}/>;
-      case "fixtures": return <FixturesScreen fixtures={fixtures} gameHistory={gameHistory} player={player} onBuildFixture={() => setScreen("buildFixture")} onDeleteGame={handleDeleteGame}/>;
-      case "stats":    return <StatisticsScreen player={player} gameHistory={gameHistory}/>;
-      default:         return <HomeScreen player={player} fixtures={fixtures} gameHistory={gameHistory} onNavigate={navigate}/>;
+      case "home":     return <HomeScreen player={player} fixtures={playerFixtures} gameHistory={playerHistory} onNavigate={navigate}/>;
+      case "profile":  return <ProfileScreen player={player} players={players} activePlayerId={activePlayerId} gameHistory={playerHistory} onEdit={() => setEditingPlayer(true)} onAddPlayer={() => navigate("addPlayer")} onSelectPlayer={selectPlayer} onSelectTeam={selectTeam}/>;
+      case "eval":     return <EvalScreen player={player} fixtures={playerFixtures} onGameSaved={handleGameSaved}/>;
+      case "fixtures": return <FixturesScreen fixtures={playerFixtures} gameHistory={playerHistory} player={player} onBuildFixture={() => setScreen("buildFixture")} onDeleteGame={handleDeleteGame}/>;
+      case "stats":    return <StatisticsScreen player={player} gameHistory={playerHistory}/>;
+      default:         return <HomeScreen player={player} fixtures={playerFixtures} gameHistory={playerHistory} onNavigate={navigate}/>;
     }
   };
 
