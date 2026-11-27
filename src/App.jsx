@@ -98,7 +98,7 @@ function EmptyState({ icon, title, sub, action, onAction }) {
 function BottomNav({ active, onNav }) {
   const tabs = [
     { id:"home", label:"Home" },
-    { id:"profile", label:"Profile" },
+    { id:"profile", label:"Player" },
     { id:"eval", label:"Game" },
     { id:"fixtures", label:"Fixtures" },
     { id:"stats", label:"Stats" },
