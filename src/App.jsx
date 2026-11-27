@@ -287,7 +287,8 @@ function HomeScreen({ player, fixtures, gameHistory, onNavigate }) {
     { id:"eval",         label:"Start Game",    sub:"Record live stats",    color:C.green  },
     { id:"buildFixture", label:"Build Fixture", sub:"Create a new game",    color:C.orange },
     { id:"stats",        label:"Statistics",    sub:"AFL fantasy scoring",  color:C.accent },
-    { id:"profile",      label:"Player",        sub:"View player profile",  color:C.purple },
+    { id:"profile",      label:"Player Profile", sub:"View player details",   color:C.purple },
+    { id:"addPlayer",    label:"Add Player",     sub:"Create player profile", color:C.red    },
   ];
 
   return (
@@ -1538,7 +1539,15 @@ export default function App() {
     document.head.appendChild(link);
   }, []);
 
-  const navigate = (dest) => { setEditingPlayer(false); setScreen(dest); };
+  const navigate = (dest) => {
+    if (dest === "addPlayer") {
+      setScreen(dest);
+      setEditingPlayer(true);
+      return;
+    }
+    setEditingPlayer(false);
+    setScreen(dest);
+  };
 
   const handleGameSaved = async (gameRecord, fixtureId) => {
     const newGame = { ...gameRecord, fixtureId };
@@ -1597,9 +1606,9 @@ export default function App() {
 
   if (editingPlayer) return shell(
     <EditPlayerScreen
-      player={player}
+      player={screen === "addPlayer" ? {} : player}
       onSave={p => { setPlayer(p); setEditingPlayer(false); setScreen("profile"); }}
-      onBack={() => { setEditingPlayer(false); setScreen("profile"); }}
+      onBack={() => { setEditingPlayer(false); setScreen(screen === "addPlayer" ? "home" : "profile"); }}
     />, true
   );
 
